@@ -1,0 +1,74 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>BloxdTool - 座標推定</title>
+    <link rel="stylesheet" href="style.css">
+</head>
+<body>
+    <div class="container">
+        <header>
+            <h1>BloxdTool 座標推定 (3D)</h1>
+        </header>
+
+        <main class="layout">
+            <section class="panel left-panel">
+                <h2>測定データ入力</h2>
+                <div class="input-group">
+                    <label for="playerX">現在地 X</label>
+                    <input id="playerX" type="number" placeholder="例: 1250">
+
+                    <label for="playerY">現在地 Y (高さ)</label>
+                    <input id="playerY" type="number" placeholder="例: 64">
+
+                    <label for="playerZ">現在地 Z</label>
+                    <input id="playerZ" type="number" placeholder="例: -340">
+
+                    <label for="distance">距離 (m)</label>
+                    <input id="distance" type="number" placeholder="例: 86">
+                </div>
+
+                <div class="button-group">
+                    <button id="addMeasurement" class="btn primary">追加</button>
+                    <button id="clearMeasurements" class="btn danger">全削除</button>
+                </div>
+
+                <h2>測定一覧</h2>
+                <div id="measurementList" class="measurement-list">
+                    <p class="placeholder">まだ測定データはありません。</p>
+                </div>
+
+                <button id="solveButton" class="btn success full-width">推定開始</button>
+
+                <div id="result" class="result-box">
+                    <p class="placeholder">推定開始を押すと表示されます。</p>
+                </div>
+            </section>
+
+            <section class="panel right-panel">
+                <div class="map-controls">
+                    <label>
+                        <input type="checkbox" id="heatmapToggle" checked> ヒートマップ表示
+                    </label>
+                    <div id="cursorInfo" class="cursor-info">X: --, Z: --</div>
+                </div>
+
+                <div class="canvas-container">
+                    <canvas id="mapCanvas"></canvas>
+                </div>
+
+                <div id="measurementInfo" class="info-box">
+                    <h3>📍 選択中の測定</h3>
+                    <p class="placeholder">測定点をクリックしてください</p>
+                </div>
+            </section>
+        </main>
+    </div>
+
+    <script src="storage.js"></script>
+    <script src="solver.js"></script>
+    <script src="map.js"></script>
+    <script src="app.js"></script>
+</body>
+</html>
