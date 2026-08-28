@@ -2,7 +2,7 @@
 
 /**
  * BloxdTool Solver
- * Version: 3.0.0 (Y座標無限・高速代数解法版)
+ * Version: 3.1.0 (全データ数対応・安定型代数解法)
  *
  * 座標推定アルゴリズム本体
  */
@@ -39,23 +39,28 @@ class Solver {
     }
 
     /**
-     * 代数的アプローチ（最小二乗法）による極速3D三辺測量
-     * Y座標の上限・下限なしで一瞬で位置を特定します。
+     * 代数解法 (最小二乗法) - どんな測定点数でも安全に行列を解く
      */
     solveLinear() {
-        const n = this.measurements.length;
-        const ref = this.measurements[0]; // 基準点
+        const ms = this.measurements;
+        const n = ms.length;
 
-        // 線形方程式 Ax = b を構築
-        let A11 = 0, A12 = 0, A13 = 0;
-        let A21 = 0, A22 = 0, A23 = 0;
-        let A31 = 0, A32 = 0, A33 = 0;
+        // 全測定点の重心（平均）を求める
+        let cx = 0, cy = 0, cz = 0;
+        for (const m of ms) {
+            cx += m.x; cy += m.y; cz += m.z;
+        }
+        cx /= n; cy /= n; cz /= n;
 
-        let b1 = 0, b2 = 0, b3 = 0;
+        // 基準点として最初の点を使用
+        const ref = ms[0];
+
+        // 方程式 Ax = b を立てる
+        const A = [];
+        const b = [];
 
         for (let i = 1; i < n; i++) {
-            const m = this.measurements[i];
-
+            const m = ms[i];
             const dx = 2 * (m.x - ref.x);
             const dy = 2 * (m.y - ref.y);
             const dz = 2 * (m.z - ref.z);
@@ -65,32 +70,70 @@ class Solver {
                        (m.z * m.z - ref.z * ref.z) -
                        (m.distance * m.distance - ref.distance * ref.distance);
 
-            A11 += dx * dx; A12 += dx * dy; A13 += dx * dz; b1 += dx * bk;
-            A21 += dy * dx; A22 += dy * dy; A23 += dy * dz; b2 += dy * bk;
-            A31 += dz * dx; A32 += dz * dy; A33 += dz * dz; b3 += dz * bk;
+            A.push([dx, dy, dz]);
+            b.push(bk);
         }
 
-        // 行列式 (クラメルの公式による3x3逆行列解法)
-        const det = A11 * (A22 * A33 - A23 * A32) -
-                    A12 * (A21 * A33 - A23 * A31) +
-                    A13 * (A21 * A32 - A22 * A31);
+        // 測定点が2点、または平面上に並んでいる場合などのフォールバック処理
+        if (A.length < 3) {
+            // 方程式が足りない場合は重心の周りで簡易最小誤差点を探索
+            return this.searchAround(cx, cy, cz, 200, 10);
+        }
 
-        if (Math.abs(det) < 1e-6) {
-            // 方程式が解けない場合（直線上に並んでいる等）は基準点の平均を返す
-            let avgX = 0, avgY = 0, avgZ = 0;
-            for (const m of this.measurements) {
-                avgX += m.x; avgY += m.y; avgZ += m.z;
+        // Normal Equation (A^T * A * x = A^T * b) を作成して 3x3 行列を解く
+        const AtA = [
+            [0, 0, 0],
+            [0, 0, 0],
+            [0, 0, 0]
+        ];
+        const Atb = [0, 0, 0];
+
+        for (let i = 0; i < A.length; i++) {
+            for (let r = 0; r < 3; r++) {
+                Atb[r] += A[i][r] * b[i];
+                for (let c = 0; c < 3; c++) {
+                    AtA[r][c] += A[i][r] * A[i][c];
+                }
             }
-            return { x: avgX / n, y: avgY / n, z: avgZ / n };
+        }
+
+        // 3x3 逆行列で解く
+        const det = AtA[0][0] * (AtA[1][1] * AtA[2][2] - AtA[1][2] * AtA[2][1]) -
+                    AtA[0][1] * (AtA[1][0] * AtA[2][2] - AtA[1][2] * AtA[2][0]) +
+                    AtA[0][2] * (AtA[1][0] * AtA[2][1] - AtA[1][1] * AtA[2][0]);
+
+        if (Math.abs(det) < 1e-5) {
+            // 直線上に並んで解が定まらない場合は重心周辺を広域探索
+            return this.searchAround(cx, cy, cz, 500, 20);
         }
 
         const invDet = 1 / det;
-
-        const x = (b1 * (A22 * A33 - A23 * A32) - A12 * (b2 * A33 - A23 * b3) + A13 * (b2 * A32 - A22 * b3)) * invDet;
-        const y = (A11 * (b2 * A33 - A23 * b3) - b1 * (A21 * A33 - A23 * A31) + A13 * (A21 * b3 - b2 * A31)) * invDet;
-        const z = (A11 * (A22 * b3 - b2 * A32) - A12 * (A21 * b3 - b2 * A31) + b1 * (A21 * A32 - A22 * A31)) * invDet;
+        const x = (Atb[0] * (AtA[1][1] * AtA[2][2] - AtA[1][2] * AtA[2][1]) - AtA[0][1] * (Atb[1] * AtA[2][2] - AtA[1][2] * Atb[2]) + AtA[0][2] * (Atb[1] * AtA[2][1] - AtA[1][1] * Atb[2])) * invDet;
+        const y = (AtA[0][0] * (Atb[1] * AtA[2][2] - AtA[1][2] * Atb[2]) - Atb[0] * (AtA[1][0] * AtA[2][2] - AtA[1][2] * AtA[2][0]) + AtA[0][2] * (AtA[1][0] * Atb[2] - Atb[1] * AtA[2][0])) * invDet;
+        const z = (AtA[0][0] * (AtA[1][1] * Atb[2] - Atb[1] * AtA[2][1]) - AtA[0][1] * (AtA[1][0] * Atb[2] - Atb[1] * AtA[2][0]) + Atb[0] * (AtA[1][0] * AtA[2][1] - AtA[1][1] * AtA[2][0])) * invDet;
 
         return { x, y, z };
+    }
+
+    /**
+     * 重心周辺を安全に高速探索 (フォールバック用)
+     */
+    searchAround(cx, cy, cz, range, step) {
+        let best = { x: cx, y: cy, z: cz, error: Infinity };
+        for (let x = cx - range; x <= cx + range; x += step) {
+            for (let y = cy - range; y <= cy + range; y += step) {
+                for (let z = cz - range; z <= cz + range; z += step) {
+                    let err = 0;
+                    for (const m of this.measurements) {
+                        err += this.measurementError(m, x, y, z);
+                    }
+                    if (err < best.error) {
+                        best = { x, y, z, error: err };
+                    }
+                }
+            }
+        }
+        return { x: best.x, y: best.y, z: best.z };
     }
 
     /**
@@ -100,9 +143,9 @@ class Solver {
         let best = { ...approx, error: Infinity };
         const step = 1;
 
-        for (let dx = -3; dx <= 3; dx += step) {
-            for (let dy = -3; dy <= 3; dy += step) {
-                for (let dz = -3; dz <= 3; dz += step) {
+        for (let dx = -5; dx <= 5; dx += step) {
+            for (let dy = -5; dy <= 5; dy += step) {
+                for (let dz = -5; dz <= 5; dz += step) {
                     const cx = approx.x + dx;
                     const cy = approx.y + dy;
                     const cz = approx.z + dz;
@@ -124,7 +167,7 @@ class Solver {
     solve() {
         const startTime = performance.now();
 
-        // 1. 代数解法で超高速に概算値を算出（制限なし）
+        // 1. 正規方程式（Normal Equation）を使った代数解法
         const approx = this.solveLinear();
 
         // 2. 算出した中心点周辺のみを局所微調整
