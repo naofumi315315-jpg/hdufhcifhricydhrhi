@@ -2,7 +2,7 @@
 
 /**
  * BloxdTool Solver
- * Version: 2.0.0 (3D対応)
+ * Version: 3.0.0 (Y座標無限・高速代数解法版)
  *
  * 座標推定アルゴリズム本体
  */
@@ -28,7 +28,7 @@ class Solver {
         }
     }
 
-    // 3次元の距離計算 (ピタゴラスの定理)
+    // 3次元の距離計算
     distance(x1, y1, z1, x2, y2, z2) {
         return Math.hypot(x2 - x1, y2 - y1, z2 - z1);
     }
@@ -38,65 +38,114 @@ class Solver {
         return Math.abs(actualDistance - measurement.distance);
     }
 
-    weightedError(x, y, z) {
-        let total = 0;
-        let weightSum = 0;
-        for (const m of this.measurements) {
-            const error = this.measurementError(m, x, y, z);
-            const weight = 1 / Math.max(m.distance, 1);
-            total += error * weight;
-            weightSum += weight;
+    /**
+     * 代数的アプローチ（最小二乗法）による極速3D三辺測量
+     * Y座標の上限・下限なしで一瞬で位置を特定します。
+     */
+    solveLinear() {
+        const n = this.measurements.length;
+        const ref = this.measurements[0]; // 基準点
+
+        // 線形方程式 Ax = b を構築
+        let A11 = 0, A12 = 0, A13 = 0;
+        let A21 = 0, A22 = 0, A23 = 0;
+        let A31 = 0, A32 = 0, A33 = 0;
+
+        let b1 = 0, b2 = 0, b3 = 0;
+
+        for (let i = 1; i < n; i++) {
+            const m = this.measurements[i];
+
+            const dx = 2 * (m.x - ref.x);
+            const dy = 2 * (m.y - ref.y);
+            const dz = 2 * (m.z - ref.z);
+
+            const bk = (m.x * m.x - ref.x * ref.x) +
+                       (m.y * m.y - ref.y * ref.y) +
+                       (m.z * m.z - ref.z * ref.z) -
+                       (m.distance * m.distance - ref.distance * ref.distance);
+
+            A11 += dx * dx; A12 += dx * dy; A13 += dx * dz; b1 += dx * bk;
+            A21 += dy * dx; A22 += dy * dy; A23 += dy * dz; b2 += dy * bk;
+            A31 += dz * dx; A32 += dz * dy; A33 += dz * dz; b3 += dz * bk;
         }
-        return total / weightSum;
+
+        // 行列式 (クラメルの公式による3x3逆行列解法)
+        const det = A11 * (A22 * A33 - A23 * A32) -
+                    A12 * (A21 * A33 - A23 * A31) +
+                    A13 * (A21 * A32 - A22 * A31);
+
+        if (Math.abs(det) < 1e-6) {
+            // 方程式が解けない場合（直線上に並んでいる等）は基準点の平均を返す
+            let avgX = 0, avgY = 0, avgZ = 0;
+            for (const m of this.measurements) {
+                avgX += m.x; avgY += m.y; avgZ += m.z;
+            }
+            return { x: avgX / n, y: avgY / n, z: avgZ / n };
+        }
+
+        const invDet = 1 / det;
+
+        const x = (b1 * (A22 * A33 - A23 * A32) - A12 * (b2 * A33 - A23 * b3) + A13 * (b2 * A32 - A22 * b3)) * invDet;
+        const y = (A11 * (b2 * A33 - A23 * b3) - b1 * (A21 * A33 - A23 * A31) + A13 * (A21 * b3 - b2 * A31)) * invDet;
+        const z = (A11 * (A22 * b3 - b2 * A32) - A12 * (A21 * b3 - b2 * A31) + b1 * (A21 * A32 - A22 * A31)) * invDet;
+
+        return { x, y, z };
     }
 
-    getBounds() {
-        let minX = Infinity, maxX = -Infinity;
-        let minY = Infinity, maxY = -Infinity;
-        let minZ = Infinity, maxZ = -Infinity;
+    /**
+     * 計算結果の周辺を精密微調整 (1m刻み)
+     */
+    refineSolution(approx) {
+        let best = { ...approx, error: Infinity };
+        const step = 1;
 
-        for (const m of this.measurements) {
-            minX = Math.min(minX, m.x - m.distance);
-            maxX = Math.max(maxX, m.x + m.distance);
-            minY = Math.min(minY, m.y - m.distance);
-            maxY = Math.max(maxY, m.y + m.distance);
-            minZ = Math.min(minZ, m.z - m.distance);
-            maxZ = Math.max(maxZ, m.z + m.distance);
-        }
+        for (let dx = -3; dx <= 3; dx += step) {
+            for (let dy = -3; dy <= 3; dy += step) {
+                for (let dz = -3; dz <= 3; dz += step) {
+                    const cx = approx.x + dx;
+                    const cy = approx.y + dy;
+                    const cz = approx.z + dz;
 
-        return { minX, maxX, minY, maxY, minZ, maxZ };
-    }
+                    let totalErr = 0;
+                    for (const m of this.measurements) {
+                        totalErr += this.measurementError(m, cx, cy, cz);
+                    }
 
-    searchArea(minX, maxX, minY, maxY, minZ, maxZ, step) {
-        const candidates = [];
-
-        for (let x = minX; x <= maxX; x += step) {
-            for (let y = minY; y <= maxY; y += step) {
-                for (let z = minZ; z <= maxZ; z += step) {
-                    const error = this.weightedError(x, y, z);
-                    candidates.push({ x, y, z, error });
+                    if (totalErr < best.error) {
+                        best = { x: cx, y: cy, z: cz, error: totalErr };
+                    }
                 }
             }
         }
-
-        candidates.sort((a, b) => a.error - b.error);
-        return candidates.slice(0, 200);
+        return best;
     }
 
     solve() {
         const startTime = performance.now();
-        const b = this.getBounds();
 
-        // 段階的グリッド探索 (100m -> 20m -> 5m -> 1m)
-        let best = this.searchArea(b.minX, b.maxX, b.minY, b.maxY, b.minZ, b.maxZ, 100)[0];
-        if (!best) best = { x: 0, y: 0, z: 0 };
+        // 1. 代数解法で超高速に概算値を算出（制限なし）
+        const approx = this.solveLinear();
 
-        best = this.searchArea(best.x - 100, best.x + 100, best.y - 100, best.y + 100, best.z - 100, best.z + 100, 20)[0] || best;
-        best = this.searchArea(best.x - 20, best.x + 20, best.y - 20, best.y + 20, best.z - 20, best.z + 20, 5)[0] || best;
+        // 2. 算出した中心点周辺のみを局所微調整
+        const best = this.refineSolution(approx);
 
-        const finalCandidates = this.searchArea(best.x - 5, best.x + 5, best.y - 5, best.y + 5, best.z - 5, best.z + 5, 1);
-        best = finalCandidates[0];
+        // 候補群 (マップ上のヒートマップ表示用)
+        const candidates = [];
+        for (let dx = -2; dx <= 2; dx++) {
+            for (let dz = -2; dz <= 2; dz++) {
+                const cx = best.x + dx;
+                const cz = best.z + dz;
+                let err = 0;
+                for (const m of this.measurements) {
+                    err += this.measurementError(m, cx, best.y, cz);
+                }
+                candidates.push({ x: cx, y: best.y, z: cz, error: err / this.measurements.length });
+            }
+        }
+        candidates.sort((a, b) => a.error - b.error);
 
+        // 誤差・信頼度の計算
         let totalErr = 0, maxErr = 0;
         for (const m of this.measurements) {
             const err = this.measurementError(m, best.x, best.y, best.z);
@@ -118,7 +167,7 @@ class Solver {
             confidence,
             searchTime: Number((endTime - startTime).toFixed(2)),
             measurements: this.measurements.length,
-            candidates: finalCandidates
+            candidates
         };
     }
 }
